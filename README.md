@@ -87,3 +87,95 @@ skills/             行情历史数据脚本（新浪财经接口）
   该品种的库存与基差正常
 - 云端沙箱与本机网络环境不同，个别源（东方财富 SSL、生意社限流）在线上可能比本地更慢；
   **本地版的数据完整度通常优于在线版**
+
+## 七、部署上线
+
+### 当前状态
+
+**本项目已经上线**：WorkBuddy Sites 托管的在线版
+https://finresearch-90334.app.workbuddy.host/?sharecode=FATH65XSWP
+（应用 ID `wbapp_Bmg2gymNxbM5tyjmnNrbs1`，发布源目录为 `deploy/`）。
+日常使用无需重新部署；改代码后按下面「更新线上版」操作即可。
+
+### 为什么不能直接用 GitHub Pages
+
+这是 **Python 后端 + 静态前端** 的应用：HTTP 服务由 `app/server.py` 的标准库
+`http.server` 提供，含一整套 `/api/*` 接口与实时行情转发，不是纯静态站点。
+GitHub Pages / 对象存储只能托管静态文件，接口会全部 404，因此必须跑一个
+常驻 Python 进程。
+
+### 三条可选路径
+
+| 路径 | 适用场景 | 要点 |
+|---|---|---|
+| **A. WorkBuddy Sites（当前方案，推荐）** | 已在用 WorkBuddy、要快速给同事/领导看 | 平台注入 `PORT`、自动绑定 `0.0.0.0`、自带 `sharecode` 访问校验、免运维 |
+| **B. 自有服务器 / 云主机** | 要长期稳定、自己掌控域名与数据 | 国内节点 + systemd 常驻 + Nginx 反代 + 自行加鉴权 |
+| **C. PaaS（Render / Railway / Fly.io）** | 想用 GitHub 自动部署 | 需 Dockerfile；**境外节点访问国内数据源容易失败** |
+
+### 关键前提（三条路径通用）
+
+1. **监听平台端口**：`server.py` 已内置 —— 有 `PORT` 环境变量时用该端口并绑定
+   `0.0.0.0`，没有时用 `8765` + `127.0.0.1`。所以启动命令写
+   `python app/server.py` 即可，**不要**写死 `--port 8765`，也不要把 `$PORT`
+   在命令里提前展开成空值。
+2. **依赖版本**：`akshare==1.20.39` 是硬约束。云端 Python 3.11.1，
+   1.20.40+ 要求 Python >= 3.11.5 会被 pip 拒绝；1.18.x 参数名不同会导致
+   现货基差取不到数。其余无必需第三方依赖。
+3. **数据源全在境内**：新浪财经、生意社 100ppi、上期所/郑商所/大商所、东方财富
+   都是国内接口。部署到境外节点会出现超时、SSL 握手失败、412 反爬，
+   **优先选国内节点**；这也是「在线版数据完整度通常不如本地版」的原因。
+4. **AI 智策分析面板**依赖 WorkBuddy 云端大模型 SDK，脱离 WorkBuddy 环境
+   （路径 B / C）时该面板不可用，其余功能正常。
+
+### 路径 A：更新线上版（WorkBuddy Sites）
+
+在 WorkBuddy 中执行部署，参数固定：
+
+- 目录：`deploy/`
+- 语言：`python`
+- 启动命令：`python app/server.py`
+- 应用 ID：`wbapp_Bmg2gymNxbM5tyjmnNrbs1`（**复用 = 分享链接不变**）
+- 域名前缀：`finresearch-90334`
+
+线上跑的是 `deploy/`，所以主项目 `app/` 改完后必须先同步再部署：
+
+```bash
+cp app/static/index.html deploy/app/static/index.html
+cp app/static/app.js     deploy/app/static/app.js
+```
+
+部署后带 `?sharecode=FATH65XSWP` 校验：返回 200 正常，裸域名返回 403 是预期行为。
+分享链接**不能丢后缀**，否则打不开。
+
+### 路径 B：自有服务器 / 云主机
+
+```bash
+# 1. 上传代码，安装依赖
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. 试跑（服务读到 PORT 后会自动绑定 0.0.0.0）
+PORT=8765 python app/server.py
+curl -i http://127.0.0.1:8765/
+
+# 3. 常驻：systemd 示例 /etc/systemd/system/finresearch.service
+#    [Service]
+#    WorkingDirectory=/opt/futures-workbench
+#    Environment=PORT=8765
+#    ExecStart=/opt/futures-workbench/.venv/bin/python app/server.py
+#    Restart=always
+
+# 4. Nginx 反代到 127.0.0.1:8765，再配 HTTPS
+```
+
+> ⚠️ 项目本身**没有登录鉴权**。路径 B / C 一旦暴露到公网，任何人都能访问，
+> 务必在 Nginx 层加 `auth_basic`、IP 白名单，或只放内网。
+> （WorkBuddy Sites 的 `sharecode` 是平台提供的访问控制，代码里并不包含。）
+
+### 路径 C：PaaS
+
+需自建 `Dockerfile`：`FROM python:3.11-slim` → 复制 `deploy/` →
+`pip install -r requirements.txt` → `CMD ["python", "app/server.py"]`，
+并在平台配置 `PORT` 环境变量。GitHub 仓库
+`shimailin-pixel/futures-workbench` 已可直接连到平台做自动部署。
+**仍建议选亚太 / 国内可直连区域**，否则基本面面板会大面积缺块。
